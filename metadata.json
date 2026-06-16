@@ -1,0 +1,6 @@
+{
+  "name": "CUT & FILL INFRA NUSANTARA",
+  "description": "Professional Android Application for Cut & Fill Infra Nusantara Persada containing 3D Terrain Analysis, GIS Mapping, AI calculator, and Drone Mapping",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
