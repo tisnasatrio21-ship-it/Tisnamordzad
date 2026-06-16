@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Drone Terrain Viewer</title>
+    <!-- Tailwind CSS for React Controls -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js and OrbitControls -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <!-- React and Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #0b0c0e;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            user-select: none;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    <div id="root" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 20; pointer-events: none;"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function TerrainViewer() {
+            const [viewMode, setViewMode] = useState('shaded'); // shaded, wireframe
+            const [elevationScale, setElevationScale] = useState(1.5);
+            const [isScanning, setIsScanning] = useState(true);
+            const [selectedProject, setSelectedProject] = useState('PRJ-01');
+            const [terrainResolution, setTerrainResolution] = useState(30);
+            
+            // Stats state
+            const [droneHeight, setDroneHeight] = useState(65.4);
+            const [pointsScanned, setPointsScanned] = useState(12840);
+            
+            const sceneRef = useRef(null);
+            const terrainMeshRef = useRef(null);
+            const droneMeshRef = useRef(null);
+            const scanBeamRef = useRef(null);
+            const orbitControlsRef = useRef(null);
+
+            // Mock heights depending on projects
+            const generateTerrainHeights = (id, res) => {
+                const gridData = [];
+                for (let i = 0; i < res; i++) {
+                    const row = [];
+                    for (let j = 0; j < res; j++) {
+                        const nx = i / (res - 1) - 0.5;
+                        const ny = j / (res - 1) - 0.5;
+                        const dist = Math.sqrt(nx*nx + ny*ny);
+                        
+                        let h = 0;
+                        if (id === 'PRJ-01') { // Indramayu (Hill Abutment Excavation)
+                            h = Math.sin(nx * 4) * 3 + Math.cos(ny * 4) * 2 - Math.pow(dist, 2) * 5;
+                            h += Math.sin(nx * 12) * 0.25 * Math.cos(ny * 12);
+                        } else { // Subang (Dam Spillway Basin)
+                            h = (Math.pow(nx, 2) - Math.pow(ny, 2)) * 6.5 - Math.sin(dist * 6) * 2.5;
+                            h += Math.cos(nx * 14) * 0.3 * Math.sin(ny * 14);
+                        }
+                        row.push(h);
+                    }
+                    gridData.push(row);
+                }
+                return gridData;
+            };
+
+            // React to project change from Kotlin Bridge and evaluateJS
+            useEffect(() => {
+                window.updateTerrainProject = (projectId, scale) => {
+                    setSelectedProject(projectId);
+                    if (scale) setElevationScale(scale);
+                };
+                window.updateElevationScale = (scale) => {
+                    setElevationScale(scale);
+                };
+                window.toggleDroneAnimation = (isRunning) => {
+                    setIsScanning(isRunning);
+                };
+            }, []);
+
+            // Set up 3D environment inside useEffect
+            useEffect(() => {
+                const container = document.getElementById('canvas-container');
+                
+                // Scene
+                const scene = new THREE.Scene();
+                scene.fog = new THREE.FogExp2(0x0b0c0e, 0.006);
+                sceneRef.current = scene;
+
+                // Camera
+                const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+                camera.position.set(38, 42, 48);
+
+                // Renderer
+                const renderer = new THREE.WebGLRenderer({ antialias: true });
+                renderer.setSize(window.innerWidth, window.innerHeight);
+                renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                renderer.shadowMap.enabled = true;
+                container.appendChild(renderer.domElement);
+
+                // Controls
+                const controls = new THREE.OrbitControls(camera, renderer.domElement);
+                controls.enableDamping = true;
+                controls.dampingFactor = 0.05;
+                controls.maxPolarAngle = Math.PI / 2.1; // Block going underground
+                orbitControlsRef.current = controls;
+
+                // Lighting
+                const ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
+                scene.add(ambientLight);
+
+                const dirLight = new THREE.DirectionalLight(0xffffff, 0.95);
+                dirLight.position.set(40, 90, 20);
+                dirLight.castShadow = true;
+                scene.add(dirLight);
+
+                // Secondary Accent Light (high tech neon vibe)
+                const pointLight = new THREE.PointLight(0x06b6d4, 1.2, 100);
+                pointLight.position.set(0, 20, 0);
+                scene.add(pointLight);
+
+                // Grid helper base at the bottom
+                const gridHelper = new THREE.GridHelper(90, 45, 0x1f2937, 0x111827);
+                gridHelper.position.y = -8.5;
+                scene.add(gridHelper);
+
+                // Create Terrain Geometry
+                const res = terrainResolution;
+                const geometry = new THREE.PlaneGeometry(62, 62, res - 1, res - 1);
+                geometry.rotateX(-Math.PI / 2);
+
+                // Terrain Mesh Material
+                const material = new THREE.MeshStandardMaterial({
+                    roughness: 0.75,
+                    metalness: 0.15,
+                    flatShading: true,
+                    vertexColors: true
+                });
+                
+                const terrain = new THREE.Mesh(geometry, material);
+                scene.add(terrain);
+                terrainMeshRef.current = terrain;
+
+                // Build modern Quadcopter drone assembly
+                const droneGroup = new THREE.Group();
+                
+                // Central pod
+                const bodyGeom = new THREE.BoxGeometry(3.5, 0.6, 2);
+                const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, metalness: 0.8, roughness: 0.15 });
+                const body = new THREE.Mesh(bodyGeom, bodyMat);
+                droneGroup.add(body);
+
+                // Drone visual sensor camera under pod
+                const camGeom = new THREE.SphereGeometry(0.6, 12, 12);
+                const camMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4 });
+                const cam = new THREE.Mesh(camGeom, camMat);
+                cam.position.set(0, -0.4, 0.5);
+                droneGroup.add(cam);
+
+                // Structural frame arms (X shape)
+                const armGeom1 = new THREE.BoxGeometry(7.5, 0.2, 0.3);
+                const armMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7 });
+                const arm1 = new THREE.Mesh(armGeom1, armMat);
+                arm1.rotation.y = Math.PI / 4;
+                droneGroup.add(arm1);
+
+                const armGeom2 = new THREE.BoxGeometry(7.5, 0.2, 0.3);
+                const arm2 = new THREE.Mesh(armGeom2, armMat);
+                arm2.rotation.y = -Math.PI / 4;
+                droneGroup.add(arm2);
+
+                // Spinning Rotors
+                const rotorGeom = new THREE.CylinderGeometry(1.5, 1.5, 0.04, 8);
+                const rotorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.3 });
+                const rotors = [];
+                const rotorOffsets = [
+                    [-2.6, 0.2, -2.6],
+                    [2.6, 0.2, -2.6],
+                    [-2.6, 0.2, 2.6],
+                    [2.6, 0.2, 2.6]
+                ];
+                rotorOffsets.forEach(([rx, ry, rz]) => {
+                    const r = new THREE.Mesh(rotorGeom, rotorMat);
+                    r.position.set(rx, ry, rz);
+                    droneGroup.add(r);
+                    rotors.push(r);
+                });
+
+                // Scan Light Beam Projection Cone (LIDAR scanner cone)
+                const coneGeom = new THREE.ConeGeometry(9, 24, 16, 1, true);
+                coneGeom.translate(0, -12, 0); // shift pivot to scanning apex
+                const coneMat = new THREE.MeshBasicMaterial({
+                    color: 0x06b6d4,
+                    transparent: true,
+                    opacity: 0.12,
+                    side: THREE.DoubleSide
+                });
+                const scanBeam = new THREE.Mesh(coneGeom, coneMat);
+                droneGroup.add(scanBeam);
+                scanBeamRef.current = scanBeam;
+
+                // Drone Scanner landing target ring
+                const scanRingGeom = new THREE.RingGeometry(5.5, 6, 24);
+                scanRingGeom.rotateX(-Math.PI / 2);
+                const scanRingMat = new THREE.MeshBasicMaterial({ color: 0x06b6d4, side: THREE.DoubleSide, transparent: true, opacity: 0.6 });
+                const scanRing = new THREE.Mesh(scanRingGeom, scanRingMat);
+                scene.add(scanRing);
+
+                droneGroup.position.set(0, 22, 0);
+                scene.add(droneGroup);
+                droneMeshRef.current = droneGroup;
+
+                // Clock and loop
+                const clock = new THREE.Clock();
+                let requestID;
+
+                const animate = () => {
+                    requestID = requestAnimationFrame(animate);
+                    const elapsedTime = clock.getElapsedTime();
+
+                    controls.update();
+
+                    // Spin rotors rapidly
+                    rotors.forEach((r, idx) => {
+                        r.rotation.y += (idx % 2 === 0 ? 0.35 : -0.35);
+                    });
+
+                    // Float Drone & coordinate sweeps (simulate Drone photogrammetry path)
+                    if (isScanning) {
+                        const speedFactor = elapsedTime * 0.9;
+                        const dx = Math.sin(speedFactor) * 16;
+                        const dz = Math.cos(speedFactor * 0.75) * 14;
+                        const dy = 20 + Math.sin(elapsedTime * 2.2) * 1.5;
+                        
+                        droneGroup.position.set(dx, dy, dz);
+                        
+                        // Scanner targets landing points dynamically
+                        scanRing.position.set(dx, -5.5, dz);
+                        scanRing.scale.setScalar(1 + Math.sin(elapsedTime * 3.8) * 0.12);
+                        
+                        // Slow aesthetic terrain rotations
+                        terrain.rotation.y = elapsedTime * 0.04;
+                    }
+
+                    renderer.render(scene, camera);
+                };
+
+                animate();
+
+                // Resize handler
+                const handleResize = () => {
+                    camera.aspect = window.innerWidth / window.innerHeight;
+                    camera.updateProjectionMatrix();
+                    renderer.setSize(window.innerWidth, window.innerHeight);
+                };
+                window.addEventListener('resize', handleResize);
+
+                return () => {
+                    cancelAnimationFrame(requestID);
+                    window.removeEventListener('resize', handleResize);
+                    container.innerHTML = '';
+                };
+            }, [isScanning]);
+
+            // React to elevation scales, height data generation and project toggle
+            useEffect(() => {
+                if (!terrainMeshRef.current) return;
+                const mesh = terrainMeshRef.current;
+                const geom = mesh.geometry;
+                const pos = geom.attributes.position;
+                
+                const gridData = generateTerrainHeights(selectedProject, terrainResolution);
+                
+                const colors = [];
+                const colorObj = new THREE.Color();
+
+                for (let i = 0; i < terrainResolution; i++) {
+                    for (let j = 0; j < terrainResolution; j++) {
+                        const elevationY = gridData[i][j];
+                        const vertIndex = (i * terrainResolution + j);
+                        
+                        // Apply elevation scale multiplier
+                        const finalHeight = elevationY * elevationScale;
+                        pos.setY(vertIndex, finalHeight);
+
+                        // Vertex color schemes: Red peaks (CUT), Blue troughs (FILL), Charcoal Slate (Balance)
+                        if (elevationY > 0.75) {
+                            // Cut (Galian surplus heights) -> Neon Red
+                            const mix = Math.min((elevationY - 0.75) / 2.5, 1.0);
+                            colorObj.setRGB(0.85 + 0.15 * mix, 0.18 - 0.1 * mix, 0.18 - 0.1 * mix);
+                        } else if (elevationY < -0.75) {
+                            // Fill (Timbunan deficit hollows) -> Engineering Blue
+                            const mix = Math.min(Math.abs(elevationY + 0.75) / 2.5, 1.0);
+                            colorObj.setRGB(0.12, 0.45 + 0.15 * mix, 0.85 + 0.15 * mix);
+                        } else {
+                            // Neutral Balance terrain flat plateau
+                            const mix = (elevationY + 0.75) / 1.5; // normalized 0..1
+                            colorObj.setRGB(0.18 + 0.12 * mix, 0.24, 0.26 - 0.05 * mix);
+                        }
+                        
+                        colors.push(colorObj.r, colorObj.g, colorObj.b);
+                    }
+                }
+
+                geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+                pos.needsUpdate = true;
+                geom.computeVertexNormals();
+
+                // Toggle Wireframe mesh rendering mode
+                mesh.material.wireframe = (viewMode === 'wireframe');
+
+            }, [selectedProject, elevationScale, viewMode, terrainResolution]);
+
+            // Dynamic points calculations to fake progressive scanning details
+            useEffect(() => {
+                let interval;
+                if (isScanning) {
+                    interval = setInterval(() => {
+                        setPointsScanned(prev => prev + Math.floor(Math.random() * 8) + 4);
+                        setDroneHeight(prev => {
+                            const variation = (Math.random() - 0.5) * 0.4;
+                            const newVal = prev + variation;
+                            return Math.max(62.0, Math.min(72.0, newVal));
+                        });
+                    }, 500);
+                }
+                return () => clearInterval(interval);
+            }, [isScanning]);
+
+            return (
+                <div className="w-full h-full flex flex-col justify-between p-4 pointer-events-none">
+                    {/* Top Telemetry Floating Card */}
+                    <div className="w-full flex justify-between items-start pointer-events-auto">
+                        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/40 p-4 rounded-xl shadow-2xl flex flex-col gap-1 max-w-[245px]">
+                            <div className="flex items-center gap-2">
+                                <span className="h-2.5 w-2.5 rounded-full bg-cyan-400 animate-pulse"></span>
+                                <span className="text-[10px] uppercase font-bold tracking-widest text-cyan-400 font-mono">Dron-GIS Telemetri</span>
+                            </div>
+                            <h2 className="text-white text-sm font-bold tracking-tight">
+                                {selectedProject === 'PRJ-01' ? 'Seksi 01: Indramayu Hill' : 'Seksi 02: Spillway Subang'}
+                            </h2>
+                            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 mt-2.5 text-[11px] text-slate-400 border-t border-slate-800 pt-2.5">
+                                <div>Format: <span className="text-white font-mono">LIDAR Scan</span></div>
+                                <div>Alt: <span className="text-cyan-400 font-mono">{droneHeight.toFixed(1)}m</span></div>
+                                <div>Koordinat: <span className="text-amber-400 font-mono">X: {isScanning ? (Math.sin(Date.now() * 0.0005) * 25).toFixed(1) : "0.0"}</span></div>
+                                <div>Mesh: <span className="text-emerald-400 font-mono">{pointsScanned} pts</span></div>
+                            </div>
+                        </div>
+
+                        {/* Shading Visual Toggles */}
+                        <div className="flex flex-col gap-2 pointer-events-auto">
+                            <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/40 p-1.5 rounded-lg shadow-xl flex gap-1">
+                                {['shaded', 'wireframe'].map((mode) => (
+                                    <button
+                                        key={mode}
+                                        onClick={() => setViewMode(mode)}
+                                        className={`px-3 py-1.5 text-xs font-bold uppercase rounded-md transition-all ${
+                                            viewMode === mode 
+                                                ? 'bg-blue-600 text-white shadow-md' 
+                                                : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {mode === 'shaded' ? 'Solid TIN' : 'Wireframe'}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Bottom Control & Status Panel */}
+                    <div className="w-full bg-slate-900/95 backdrop-blur-lg border border-slate-800/80 p-5 rounded-2xl shadow-3xl pointer-events-auto flex flex-col gap-3.5 max-w-sm mx-auto mb-2">
+                        <div className="flex justify-between items-center pb-2.5 border-b border-slate-800">
+                            <div>
+                                <h3 className="text-white font-bold text-xs uppercase tracking-wide">THREE.JS 3D TERRAIN</h3>
+                                <p className="text-[10px] text-slate-400">Sentuh & seret layar untuk memutar kamera 3D</p>
+                            </div>
+                            <div className="flex gap-1.5">
+                                <button 
+                                    onClick={() => {
+                                        const nextPrj = selectedProject === 'PRJ-01' ? 'PRJ-02' : 'PRJ-01';
+                                        setSelectedProject(nextPrj);
+                                    }}
+                                    className="px-2.5 py-1 text-[10px] bg-slate-800 hover:bg-slate-700 text-white font-bold rounded border border-slate-700 transition"
+                                >
+                                    Seksi
+                                </button>
+                                <button 
+                                    onClick={() => setIsScanning(!isScanning)}
+                                    className={`px-2.5 py-1 text-[10px] font-bold rounded transition ${isScanning ? 'bg-red-500/20 border border-red-500/50 text-red-300' : 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300'}`}
+                                >
+                                    {isScanning ? 'Pause' : 'Scan'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Slider controls */}
+                        <div className="flex flex-col gap-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-400 font-medium">Faktor Skala Vertikal</span>
+                                <span className="text-cyan-400 font-mono font-bold">{elevationScale.toFixed(1)}x</span>
+                            </div>
+                            <input 
+                                type="range" 
+                                min="0.5" 
+                                max="3.0" 
+                                step="0.1" 
+                                value={elevationScale} 
+                                onChange={(e) => setElevationScale(parseFloat(e.target.value))}
+                                className="w-full h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                            />
+                        </div>
+
+                        <div className="flex flex-col gap-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-400 font-medium">Kerapatan Grid TIN</span>
+                                <span className="text-amber-400 font-mono font-bold">{terrainResolution} x {terrainResolution}</span>
+                            </div>
+                            <input 
+                                type="range" 
+                                min="20" 
+                                max="50" 
+                                step="5" 
+                                value={terrainResolution} 
+                                onChange={(e) => setTerrainResolution(parseInt(e.target.value))}
+                                className="w-full h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                            />
+                        </div>
+                        
+                        {/* Shading Color Legends */}
+                        <div className="grid grid-cols-3 text-center text-[10px] text-slate-400 mt-1 bg-slate-950/70 p-2.5 rounded-lg border border-slate-800/60">
+                            <div className="flex items-center justify-center gap-1.5 border-r border-slate-800/80">
+                                <span className="h-2 w-2 rounded-full bg-red-600"></span>
+                                <span>Galian (Cut)</span>
+                            </div>
+                            <div className="flex items-center justify-center gap-1.5 border-r border-slate-800/80">
+                                <span className="h-2 w-2 rounded-full bg-[#203035]"></span>
+                                <span>Rata / Balanced</span>
+                            </div>
+                            <div className="flex items-center justify-center gap-1.5">
+                                <span className="h-2 w-2 rounded-full bg-blue-600"></span>
+                                <span>Timbunan (Fill)</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const rootElement = document.getElementById('root');
+        const root = ReactDOM.createRoot(rootElement);
+        root.render(<TerrainViewer />);
+    </script>
+</body>
+</html>

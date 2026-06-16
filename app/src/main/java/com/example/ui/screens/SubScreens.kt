@@ -47,6 +47,10 @@ import java.text.SimpleDateFormat
 import java.util.*
 import androidx.compose.ui.graphics.RectangleShape
 import kotlin.math.*
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.viewinterop.AndroidView
 
 
 // ==========================================
@@ -58,13 +62,37 @@ fun DashboardScreen(
     equipments: List<Equipment>,
     onNavigateToMenu: (Int) -> Unit
 ) {
-    val totalCut = projects.sumOf { it.currentVolumeCut }
-    val totalFill = projects.sumOf { it.currentVolumeFill }
-    val targetCut = projects.sumOf { it.targetVolumeCut }
-    val targetFill = projects.sumOf { it.targetVolumeFill }
+    // Collect calculations real-time state
+    val cutFillResults = remember { ProjectRepository.cutFillResults.value }
+    
+    // Interactive controllers state
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedStatusFilter by remember { mutableStateOf("Semua") }
+    var expandedProjectId by remember { mutableStateOf<String?>(null) }
 
-    val cutPercentageBefore = (totalCut / targetCut) * 100
-    val fillPercentageBefore = (totalFill / targetFill) * 100
+    // Filter projects dynamically
+    val filteredProjects = remember(projects, searchQuery, selectedStatusFilter) {
+        projects.filter { prj ->
+            val matchesSearch = prj.name.contains(searchQuery, ignoreCase = true) ||
+                    prj.location.contains(searchQuery, ignoreCase = true) ||
+                    prj.client.contains(searchQuery, ignoreCase = true) ||
+                    prj.codeName.contains(searchQuery, ignoreCase = true)
+            val matchesStatus = when (selectedStatusFilter) {
+                "Semua" -> true
+                "In-Progress" -> prj.status == "In-Progress"
+                "Planning" -> prj.status == "Planning"
+                "Completed" -> prj.status == "Completed"
+                else -> true
+            }
+            matchesSearch && matchesStatus
+        }
+    }
+
+    // Engineering stats compiled from filtered projects
+    val totalCut = filteredProjects.sumOf { it.currentVolumeCut }
+    val totalFill = filteredProjects.sumOf { it.currentVolumeFill }
+    val targetCut = filteredProjects.sumOf { it.targetVolumeCut }
+    val targetFill = filteredProjects.sumOf { it.targetVolumeFill }
 
     val activeAlat = equipments.count { it.status == "Active" }
 
@@ -75,7 +103,669 @@ fun DashboardScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Welcoming Banner
+        // 1. Welcoming High-Polish Branding Banner
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "INFRA NUSANTARA PERSADA",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Sistem Analisis Volume Cut & Fill Digital",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.1f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = Icons.Default.Dashboard,
+                                    contentDescription = "Logo",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "STATUS LIVE: MONITORING UTAMA",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Juni 2026",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Interactive Search & Status Filters Toolbar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Cari Berdasarkan Nama, Lokasi, Klien...", style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(32.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    )
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Semua", "In-Progress", "Planning", "Completed").forEach { status ->
+                        val isSelected = selectedStatusFilter == status
+                        Surface(
+                            modifier = Modifier
+                                .clickable { selectedStatusFilter = status }
+                                .height(34.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
+                            )
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            ) {
+                                Text(
+                                    text = status,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Compact Stats Cards Grid
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StatCard(
+                        title = "Volume Galian (Cut)",
+                        value = "%,.0f m³".format(totalCut),
+                        icon = Icons.Default.TrendingDown,
+                        color = CutColorRed,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatCard(
+                        title = "Volume Timbunan (Fill)",
+                        value = "%,.0f m³".format(totalFill),
+                        icon = Icons.Default.TrendingUp,
+                        color = FillColorBlue,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StatCard(
+                        title = "Proyek Aktif",
+                        value = "${filteredProjects.size} Proyek",
+                        icon = Icons.Default.Construction,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatCard(
+                        title = "Alat Berat Aktif",
+                        value = "$activeAlat/${equipments.size} Unit",
+                        icon = Icons.Default.Agriculture,
+                        color = IndustrialYellow,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 4. Engineering Soil Volume Balance Analyzer widget
+        item {
+            val netVolume = totalCut - totalFill
+            val isSurplus = netVolume > 0
+            val balanceColor = if (isSurplus) NetVolumeGreen else if (netVolume < 0) CutColorRed else MaterialTheme.colorScheme.onSurface
+            
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, balanceColor.copy(alpha = 0.25f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.CompareArrows,
+                                contentDescription = "Soil Balance",
+                                tint = balanceColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Neraca Volume Tanah Lapangan",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        
+                        Surface(
+                            color = balanceColor.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = if (isSurplus) "SURPLUS GALIAN" else if (netVolume < 0) "DEFISIT TIMBUNAN" else "SEIMBANG",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = balanceColor,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.height(12.dp))
+                    
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            text = "Net Balance:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SlateGrey
+                        )
+                        Text(
+                            text = "${if (isSurplus) "+" else ""}${"%,.0f".format(netVolume)} m³",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = balanceColor
+                        )
+                    }
+                    
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    
+                    Text(
+                        text = if (isSurplus) {
+                            "Strategi Logistik: Terdapat kelebihan material tanah sebesar %,.0f m³. Manfaatkan material sisa galian ini sebagai urugan di seksi lain untuk mereduksi kebutuhan pengadaan tanah dari borrow pit luar."
+                        } else if (netVolume < 0) {
+                            "Kebutuhan Material: Proyek kekurangan %,.0f m³ material timbunan. Direkomendasikan melakukan kerjasama dropship tanah urug bersertifikat atau optimasi galian tebing pendukung."
+                        } else {
+                            "Kondisi Optimum: Volume galian dan timbunan di wilayah pantauan tercatat seimbang. Distribusi material tanah internal berjalan efisien."
+                        }.format(abs(netVolume)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+
+        // 5. Active Cut & Fill Projects List
+        item {
+            Text(
+                text = "Progres Konstruksi per Wilayah Proyek",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+
+        if (filteredProjects.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Tidak ada proyek yang sesuai dengan pencarian / filter.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SlateGrey
+                    )
+                }
+            }
+        } else {
+            items(filteredProjects) { prj ->
+                val isExpanded = expandedProjectId == prj.id
+                val pctCut = ((prj.currentVolumeCut / prj.targetVolumeCut) * 100).coerceIn(0.0, 100.0)
+                val pctFill = ((prj.currentVolumeFill / prj.targetVolumeFill) * 100).coerceIn(0.0, 100.0)
+                
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedProjectId = if (isExpanded) null else prj.id }
+                        .animateContentSize(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        // Title row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = prj.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${prj.codeName} | ${prj.location}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SlateGrey
+                                )
+                            }
+                            
+                            // Badge Status
+                            val statusColor = when (prj.status) {
+                                "In-Progress" -> IndustrialYellow
+                                "Completed" -> NetVolumeGreen
+                                "Planning" -> SlateGrey
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            Surface(
+                                color = statusColor.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = prj.status.uppercase(),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        
+                        Spacer(modifier = Modifier.height(14.dp))
+                        
+                        // Volume Cut Progress
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Galian (Cut)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.width(90.dp),
+                                fontWeight = FontWeight.Medium
+                            )
+                            LinearProgressIndicator(
+                                progress = { (pctCut / 100f).toFloat() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = CutColorRed,
+                                trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${"%.1f".format(pctCut)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(36.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                        Text(
+                            text = "Realisasi: ${"%,.0f".format(prj.currentVolumeCut)} m³ dari target ${"%,.0f".format(prj.targetVolumeCut)} m³",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateGrey,
+                            modifier = Modifier.padding(start = 90.dp, bottom = 8.dp)
+                        )
+                        
+                        // Volume Fill Progress
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Timbunan (Fill)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.width(90.dp),
+                                fontWeight = FontWeight.Medium
+                            )
+                            LinearProgressIndicator(
+                                progress = { (pctFill / 100f).toFloat() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = FillColorBlue,
+                                trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${"%.1f".format(pctFill)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(36.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                        Text(
+                            text = "Realisasi: ${"%,.0f".format(prj.currentVolumeFill)} m³ dari target ${"%,.0f".format(prj.targetVolumeFill)} m³",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateGrey,
+                            modifier = Modifier.padding(start = 90.dp, bottom = 4.dp)
+                        )
+                        
+                        // Expand Indicator Arrow
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Sembunyikan detail" else "Tampilkan detail",
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        
+                        // Expanded Section detail
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp)
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                Spacer(modifier = Modifier.height(12.dp))
+                                
+                                // Details Row
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(text = "KLIEN PROYEK", style = MaterialTheme.typography.labelSmall, color = SlateGrey, fontWeight = FontWeight.Bold)
+                                        Text(text = prj.client, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(text = "CAKUPAN AREA", style = MaterialTheme.typography.labelSmall, color = SlateGrey, fontWeight = FontWeight.Bold)
+                                        Text(text = "${"%,.1f".format(prj.totalAreaM2 / 10000.0)} Hektar", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.height(12.dp))
+                                
+                                // Local Project Soil Balance
+                                val prjNet = prj.currentVolumeCut - prj.currentVolumeFill
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Neraca Internal Seksi:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${if (prjNet > 0) "Surplus " else if (prjNet < 0) "Defisit " else "Seimbang "}${ "%,.0f".format(abs(prjNet)) } m³",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (prjNet > 0) NetVolumeGreen else if (prjNet < 0) CutColorRed else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                
+                                Spacer(modifier = Modifier.height(12.dp))
+                                
+                                // Assigned Equipments checklist
+                                val siteKeyword = if (prj.id == "PRJ-01") "Indramayu" else "Subang"
+                                val mappedEquipments = equipments.filter {
+                                    it.name.contains(siteKeyword, ignoreCase = true) ||
+                                            it.locationLabel.contains(siteKeyword, ignoreCase = true)
+                                }
+                                
+                                Text(
+                                    text = "ALAT BERAT DI LOKASI (${mappedEquipments.size} UNIT):",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateGrey,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                
+                                if (mappedEquipments.isEmpty()) {
+                                    Text(
+                                        text = "Tidak ada alat berat terdeteksi GPS di lokasi seksi ini.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SlateGrey
+                                    )
+                                } else {
+                                    mappedEquipments.forEach { eq ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .background(
+                                                            color = if (eq.status == "Active") NetVolumeGreen else IndustrialYellow,
+                                                            shape = CircleShape
+                                                        )
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = eq.name.substringBefore(" -"),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            Text(
+                                                text = "${eq.productivity} m³/jam | ${eq.status}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SlateGrey
+                                            )
+                                        }
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.height(16.dp))
+                                
+                                // Direct Navigation Engineering button
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onNavigateToMenu(1) }, // GIS map
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(vertical = 12.dp)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.Map, contentDescription = "Peta")
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Peta GIS", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    Button(
+                                        onClick = { onNavigateToMenu(2) }, // Calculator
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(vertical = 12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(imageVector = Icons.Default.Calculate, contentDescription = "Kalkulator")
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Kalkulasi TIN", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Recent Topographic Volume Computations Feed
+        item {
+            Text(
+                text = "Kalkulasi Volume Terakhir (CAD / Drone Uploads)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+
+        if (cutFillResults.isEmpty()) {
+            item {
+                Text(
+                    text = "Belum ada riwayat unggah berkas CAD / LandXML topography.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateGrey,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+        } else {
+            items(cutFillResults.take(3)) { res ->
+                val associatedPrj = projects.find { it.id == res.projectId }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = res.areaName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = associatedPrj?.codeName ?: "",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Metode: ${res.method.label} | Berkas: ${res.fileSource} (${res.fileType})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateGrey
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(text = "GALIAN (CUT)", style = MaterialTheme.typography.labelSmall, color = CutColorRed, fontWeight = FontWeight.Bold)
+                                Text(text = "%,.0f m³".format(res.cutVolume), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                            Column {
+                                Text(text = "TIMBUNAN (FILL)", style = MaterialTheme.typography.labelSmall, color = FillColorBlue, fontWeight = FontWeight.Bold)
+                                Text(text = "%,.0f m³".format(res.fillVolume), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(text = "NET VOLUME", style = MaterialTheme.typography.labelSmall, color = if (res.netVolume > 0) NetVolumeGreen else CutColorRed, fontWeight = FontWeight.Bold)
+                                Text(text = "${if (res.netVolume > 0) "+" else ""}${"%,.0f".format(res.netVolume)} m³", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Navigation Quick Action buttons
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -84,246 +774,12 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "CUT & FILL INFRA NUSANTARA",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Dashboard Monitoring Real-Time Lapangan",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = "MONITORING INDRAMAYU & SUBANG",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Text(
-                            text = "15 Jun 2026",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Stats Cards Grid
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard(
-                    title = "Proyek Aktif",
-                    value = projects.size.toString(),
-                    icon = Icons.Default.Construction,
-                    color = IndustrialOrange,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    title = "Alat Berat Aktif",
-                    value = "$activeAlat/${equipments.size}",
-                    icon = Icons.Default.Agriculture,
-                    color = IndustrialYellow,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard(
-                    title = "Total Volume Cut",
-                    value = "%,.0f m³".format(totalCut),
-                    icon = Icons.Default.TrendingDown,
-                    color = CutColorRed,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    title = "Total Volume Fill",
-                    value = "%,.0f m³".format(totalFill),
-                    icon = Icons.Default.TrendingUp,
-                    color = FillColorBlue,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Beautiful Interactive Charts
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Rasio Galian & Timbunan (Realisasi)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceAround
-                    ) {
-                        // Custom Canvas-based Pie Chart
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(140.dp)) {
-                            Canvas(modifier = Modifier.size(130.dp)) {
-                                val total = totalCut + totalFill
-                                val angleCut = if (total > 0) (totalCut / total).toFloat() * 360f else 180f
-                                val angleFill = 360f - angleCut
-
-                                drawArc(
-                                    color = CutColorRed,
-                                    startAngle = -90f,
-                                    sweepAngle = angleCut,
-                                    useCenter = false,
-                                    style = Stroke(width = 24.dp.toPx(), cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    color = FillColorBlue,
-                                    startAngle = -90f + angleCut,
-                                    sweepAngle = angleFill,
-                                    useCenter = false,
-                                    style = Stroke(width = 24.dp.toPx(), cap = StrokeCap.Round)
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "%,.0f".format((totalCut / (totalCut + totalFill)) * 100) + "%",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CutColorRed
-                                )
-                                Text(
-                                    text = "Galian",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SlateGrey
-                                )
-                            }
-                        }
-
-                        // Legends details
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LegendRow(color = CutColorRed, text = "Cut (Galian): ${"%,.0f m³".format(totalCut)}")
-                            LegendRow(color = FillColorBlue, text = "Fill (Timbunan): ${"%,.0f m³".format(totalFill)}")
-                            HorizontalDivider()
-                            Text(
-                                text = "Sisa Target Cut: ${"%,.0f m³".format((targetCut - totalCut).coerceAtLeast(0.0))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Sisa Target Fill: ${"%,.0f m³".format((targetFill - totalFill).coerceAtLeast(0.0))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Progress bar per site
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Kontrol Progres Konstruksi Wilayah",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    projects.forEach { prj ->
-                        val pctCut = ((prj.currentVolumeCut / prj.targetVolumeCut) * 100).coerceIn(0.0, 100.0)
-                        val pctFill = ((prj.currentVolumeFill / prj.targetVolumeFill) * 100).coerceIn(0.0, 100.0)
-
-                        Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(text = prj.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = prj.location,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SlateGrey,
-                                    textAlign = TextAlign.End
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            // Cut track
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = "Cut", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp), color = CutColorRed)
-                                LinearProgressIndicator(
-                                    progress = { (pctCut / 100f).toFloat() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
-                                    color = CutColorRed,
-                                    trackColor = SlateLight
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = "${"%.1f".format(pctCut)}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            // Fill track
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = "Fill", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp), color = FillColorBlue)
-                                LinearProgressIndicator(
-                                    progress = { (pctFill / 100f).toFloat() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
-                                    color = FillColorBlue,
-                                    trackColor = SlateLight
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = "${"%.1f".format(pctFill)}%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                    }
-                }
-            }
-        }
-
-        // Navigation Quick Action buttons
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
                         text = "Aksi Cepat Menu Lapangan",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceAround
@@ -331,7 +787,7 @@ fun DashboardScreen(
                         QuickActionButton(text = "Peta GIS", icon = Icons.Default.Map, onClick = { onNavigateToMenu(1) })
                         QuickActionButton(text = "Kalkulator", icon = Icons.Default.Calculate, onClick = { onNavigateToMenu(2) })
                         QuickActionButton(text = "Kamera HP", icon = Icons.Default.PhotoCamera, onClick = { onNavigateToMenu(4) })
-                        QuickActionButton(text = "AI Tanya", icon = Icons.Default.SmartButton, onClick = { onNavigateToMenu(7) })
+                        QuickActionButton(text = "AI Tanya", icon = Icons.Default.SmartToy, onClick = { onNavigateToMenu(7) })
                     }
                 }
             }
@@ -791,12 +1247,53 @@ fun MapScreen(
 // 3. MODE 3D SCREEN
 // ==========================================
 @Composable
+fun ThreeJsTerrainViewer(selectedProject: Project, elevationScale: Float, isScanning: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val webView = remember {
+        WebView(context).apply {
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = true
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript("window.updateTerrainProject('${selectedProject.id}', $elevationScale)", null)
+                }
+            }
+            loadUrl("file:///android_asset/terrain_viewer.html")
+        }
+    }
+
+    LaunchedEffect(selectedProject) {
+        webView.evaluateJavascript("window.updateTerrainProject('${selectedProject.id}', $elevationScale)", null)
+    }
+
+    LaunchedEffect(elevationScale) {
+        webView.evaluateJavascript("window.updateElevationScale($elevationScale)", null)
+    }
+
+    LaunchedEffect(isScanning) {
+        webView.evaluateJavascript("window.toggleDroneAnimation($isScanning)", null)
+    }
+
+    AndroidView(
+        factory = { webView },
+        modifier = modifier
+    )
+}
+@Composable
 fun Mode3DScreen(selectedProject: Project) {
     var angleX by remember { mutableFloatStateOf(60f) }
     var angleZ by remember { mutableFloatStateOf(45f) }
     var tiltLevel by remember { mutableFloatStateOf(30f) }
     var isFlyThroughRunning by remember { mutableStateOf(false) }
     var flyStep by remember { mutableStateOf(0f) }
+    var selectedEngine by remember { mutableStateOf("Three.js") } // "Three.js" or "Canvas"
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -846,7 +1343,43 @@ fun Mode3DScreen(selectedProject: Project) {
             }
         }
 
-        // Vector Rotating 3D Mesh Terrain Box
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // engine selector tab control bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SlateCarbon, RoundedCornerShape(8.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Three.js WebGL", "Canvas Native").forEach { engine ->
+                val isSelected = (engine == "Three.js WebGL" && selectedEngine == "Three.js") ||
+                        (engine == "Canvas Native" && selectedEngine == "Canvas")
+                
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedEngine = if (engine.startsWith("Three")) "Three.js" else "Canvas" },
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = engine,
+                            color = if (isSelected) Color.White else SlateLight,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Vector Rotating 3D Mesh Terrain Box / Three.js interactive terrain layout
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -856,81 +1389,90 @@ fun Mode3DScreen(selectedProject: Project) {
                 .border(1.dp, SlateMedium),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val scale = 8f * (zoomAndScale(tiltLevel))
+            if (selectedEngine == "Three.js") {
+                ThreeJsTerrainViewer(
+                    selectedProject = selectedProject,
+                    elevationScale = tiltLevel / 20f,
+                    isScanning = isFlyThroughRunning,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val scale = 8f * (zoomAndScale(tiltLevel))
 
-                // Draw bounding model cube base borders
-                // Rotated points calculated using dynamic trig vectors
-                val radZ = Math.toRadians(angleZ.toDouble())
-                val cosZ = cos(radZ).toFloat()
-                val sinZ = sin(radZ).toFloat()
+                    // Draw bounding model cube base borders
+                    // Rotated points calculated using dynamic trig vectors
+                    val radZ = Math.toRadians(angleZ.toDouble())
+                    val cosZ = cos(radZ).toFloat()
+                    val sinZ = sin(radZ).toFloat()
 
-                // Generate simulated grid vertices
-                val gridSize = 10
-                val points3D = mutableListOf<Triple<Float, Float, Float>>()
-                for (x in -gridSize/2..gridSize/2) {
-                    for (y in -gridSize/2..gridSize/2) {
-                        // elevation height Z calculated using an engineering saddle formula representing galian/timbunan
-                        val r = sqrt((x*x + y*y).toDouble())
-                        val elevZ = if (selectedProject.id == "PRJ-01") {
-                            (cos(r * 0.8) * 12.0) + (sin(x.toDouble() * 0.5) * 5.0)
-                        } else {
-                            (sin(r * 0.5) * -18.0) + (cos(y.toDouble() * 0.6) * 8.0)
-                        }
-                        points3D.add(Triple(x * 30f, y * 30f, (elevZ * 3.0).toFloat()))
-                    }
-                }
-
-                // Project 3D points [X, Y, Z] onto 2D viewport [screenX, screenY]
-                val projectedPts = points3D.map { (ptX, ptY, ptZ) ->
-                    // Z rotation
-                    val rotX = ptX * cosZ - ptY * sinZ
-                    val rotY = ptX * sinZ + ptY * cosZ
-                    
-                    // X tilt pitch
-                    val pitchRad = Math.toRadians(angleX.toDouble())
-                    val finalX = rotX
-                    val finalY = rotY * cos(pitchRad).toFloat() - ptZ * sin(pitchRad).toFloat()
-
-                    center + Offset(finalX * scale, finalY * scale)
-                }
-
-                // Draw wireframe grid networks
-                for (i in 0 until gridSize) {
-                    for (j in 0 until gridSize) {
-                        val idx = i * (gridSize + 1) + j
-                        if (idx < projectedPts.size) {
-                            // connect horizontal line
-                            if (j < gridSize && idx + 1 < projectedPts.size) {
-                                val elev = points3D[idx].third
-                                val lineColor = if (elev > 0) CutColorRed.copy(alpha = 0.5f) else FillColorBlue.copy(alpha = 0.5f)
-                                drawLine(color = lineColor, start = projectedPts[idx], end = projectedPts[idx + 1], strokeWidth = 1.dp.toPx())
+                    // Generate simulated grid vertices
+                    val gridSize = 10
+                    val points3D = mutableListOf<Triple<Float, Float, Float>>()
+                    for (x in -gridSize/2..gridSize/2) {
+                        for (y in -gridSize/2..gridSize/2) {
+                            // elevation height Z calculated using an engineering saddle formula representing galian/timbunan
+                            val r = sqrt((x*x + y*y).toDouble())
+                            val elevZ = if (selectedProject.id == "PRJ-01") {
+                                (cos(r * 0.8) * 12.0) + (sin(x.toDouble() * 0.5) * 5.0)
+                            } else {
+                                (sin(r * 0.5) * -18.0) + (cos(y.toDouble() * 0.6) * 8.0)
                             }
-                            // connect vertical line
-                            if (i < gridSize && idx + (gridSize + 1) < projectedPts.size) {
-                                val elev = points3D[idx].third
-                                val lineColor = if (elev > 0) CutColorRed.copy(alpha = 0.5f) else FillColorBlue.copy(alpha = 0.5f)
-                                drawLine(color = lineColor, start = projectedPts[idx], end = projectedPts[idx + (gridSize + 1)], strokeWidth = 1.dp.toPx())
-                            }
+                            points3D.add(Triple(x * 30f, y * 30f, (elevZ * 3.0).toFloat()))
                         }
                     }
+
+                    // Project 3D points [X, Y, Z] onto 2D viewport [screenX, screenY]
+                    val projectedPts = points3D.map { (ptX, ptY, ptZ) ->
+                        // Z rotation
+                        val rotX = ptX * cosZ - ptY * sinZ
+                        val rotY = ptX * sinZ + ptY * cosZ
+                        
+                        // X tilt pitch
+                        val pitchRad = Math.toRadians(angleX.toDouble())
+                        val finalX = rotX
+                        val finalY = rotY * cos(pitchRad).toFloat() - ptZ * sin(pitchRad).toFloat()
+
+                        center + Offset(finalX * scale, finalY * scale)
+                    }
+
+                    // Draw wireframe grid networks
+                    for (i in 0 until gridSize) {
+                        for (j in 0 until gridSize) {
+                            val idx = i * (gridSize + 1) + j
+                            if (idx < projectedPts.size) {
+                                // connect horizontal line
+                                if (j < gridSize && idx + 1 < projectedPts.size) {
+                                    val elev = points3D[idx].third
+                                    val lineColor = if (elev > 0) CutColorRed.copy(alpha = 0.5f) else FillColorBlue.copy(alpha = 0.5f)
+                                    drawLine(color = lineColor, start = projectedPts[idx], end = projectedPts[idx + 1], strokeWidth = 1.dp.toPx())
+                                }
+                                // connect vertical line
+                                if (i < gridSize && idx + (gridSize + 1) < projectedPts.size) {
+                                    val elev = points3D[idx].third
+                                    val lineColor = if (elev > 0) CutColorRed.copy(alpha = 0.5f) else FillColorBlue.copy(alpha = 0.5f)
+                                    drawLine(color = lineColor, start = projectedPts[idx], end = projectedPts[idx + (gridSize + 1)], strokeWidth = 1.dp.toPx())
+                                }
+                            }
+                        }
+                    }
+
+                    // Draw beautiful central crosshairs for elevations lock
+                    drawLine(color = Color.White.copy(alpha = 0.3f), start = Offset(center.x - 20f, center.y), end = Offset(center.x + 20f, center.y))
+                    drawLine(color = Color.White.copy(alpha = 0.3f), start = Offset(center.x, center.y - 20f), end = Offset(center.x, center.y + 20f))
                 }
 
-                // Draw beautiful central crosshairs for elevations lock
-                drawLine(color = Color.White.copy(alpha = 0.3f), start = Offset(center.x - 20f, center.y), end = Offset(center.x + 20f, center.y))
-                drawLine(color = Color.White.copy(alpha = 0.3f), start = Offset(center.x, center.y - 20f), end = Offset(center.x, center.y + 20f))
-            }
-
-            // HUD Overlays
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(12.dp)
-            ) {
-                Text(text = "Rotasi Z: ${"%.0f°".format(angleZ)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                Text(text = "Sudut Tilt: ${"%.0f°".format(angleX)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                Text(text = "Skala Multiplier: ${"%.1fx".format(tiltLevel / 10)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                // HUD Overlays
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp)
+                ) {
+                    Text(text = "Rotasi Z: ${"%.0f°".format(angleZ)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text(text = "Sudut Tilt: ${"%.0f°".format(angleX)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text(text = "Skala Multiplier: ${"%.1fx".format(tiltLevel / 10)}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
             }
         }
 
